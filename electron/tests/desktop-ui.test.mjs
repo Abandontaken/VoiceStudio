@@ -23,6 +23,25 @@ test('launch: window, title and bridge match the real OS', async (t) => {
   });
 });
 
+test('all first-run UI scale buttons clear the native title bar', async (t) => {
+  await withApp(t, { seed: false }, async ({ app, page }) => {
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      win.setSize(...win.getMinimumSize());
+    });
+    await page.getByRole('button', { name: 'Advanced', exact: true }).click();
+    const titlebar = await page.locator('header.workspace-titlebar').boundingBox();
+    for (const scale of [90, 100, 110, 125]) {
+      const button = page.getByRole('button', { name: `${scale}%`, exact: true });
+      const box = await button.boundingBox();
+      assert.ok(box && box.y >= titlebar.y + titlebar.height, `${scale}% overlaps the title bar`);
+      await button.click();
+      assert.equal(await button.getAttribute('aria-pressed'), 'true');
+      assert.equal(await page.evaluate(() => document.documentElement.style.fontSize), `${scale}%`);
+    }
+  });
+});
+
 test('guard: a main-process request leaving the machine fails the run', async (t) => {
   await assert.rejects(
     withApp(t, {}, async ({ app }) => {
@@ -120,7 +139,7 @@ test('first run: setup gate completes to home', async (t) => {
           const yes = page.getByRole('button', { name: 'Turn on account features', exact: true });
           assert.equal(await yes.isVisible(), true, 'Both choices must carry equal weight');
           await local.click();
-          await local.waitFor({ state: 'detached' });
+          await local.and(page.locator('[aria-pressed="true"]')).waitFor();
         }
       }
     }
@@ -163,6 +182,40 @@ test('backend down: app shows the connecting state without crashing', async (t) 
   await withApp(t, { backend: 'down' }, async ({ page }) => {
     await page.getByText('Connecting to the running engine…').waitFor();
     assert.equal(await page.evaluate(() => typeof window.voicestudio?.files?.saveData), 'function');
+  });
+});
+
+test('closing the dictation shortcut recorder releases keyboard navigation', async (t) => {
+  await withApp(t, {}, async ({ page }) => {
+    await page.evaluate(() => { location.hash = '/settings/models/dictation'; });
+    const summary = page.locator('summary').filter({ hasText: /^Dictation shortcut$/ });
+    await summary.click();
+    await page.getByRole('button', { name: 'Record shortcut', exact: true }).click();
+    const immediate = await summary.evaluate((el) => {
+      const send = (key) => {
+        const event = new KeyboardEvent('keydown', { key, cancelable: true });
+        window.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      const recording = send('Control');
+      el.click();
+      // The native details element has closed but its toggle event is queued.
+      return { recording, closed: !el.parentElement.open, prevented: send('Tab') };
+    });
+    assert.deepEqual(immediate, { recording: true, closed: true, prevented: false });
+    // macOS can focus the summary on this Tab after a pointer click. Observe
+    // the native event itself: an active recorder prevents its default action.
+    await page.evaluate(() => {
+      window.addEventListener('keydown', (event) => { window.dictationTestKey = event; }, {
+        capture: true,
+        once: true,
+      });
+    });
+    await page.keyboard.press('Tab');
+    assert.deepEqual(await page.evaluate(() => ({
+      key: window.dictationTestKey?.key,
+      prevented: window.dictationTestKey?.defaultPrevented,
+    })), { key: 'Tab', prevented: false });
   });
 });
 
@@ -223,7 +276,7 @@ test('settings: theme and language survive restart, user data stays in the profi
     await page.evaluate(() => {
       location.hash = '#/settings/general';
     });
-    await page.getByRole('combobox', { name: 'Language', exact: true }).click();
+    await page.getByRole('button', { name: 'Language', exact: true }).click();
     await page.getByRole('option', { name: 'Deutsch', exact: true }).click();
     await page.waitForFunction(() => localStorage.getItem('voicestudio.locale') === 'de');
 
