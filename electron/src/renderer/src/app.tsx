@@ -20,6 +20,7 @@ import { FirstSoundHandoff } from '@/components/first-sound-handoff';
 import { stepAppearanceScale } from '@/hooks/use-appearance';
 import { recordRouteBreadcrumb } from '@/lib/report-breadcrumb';
 import { ModelInstallSync } from '@/hooks/use-model-install-sync';
+import { InterruptedRenderNotice } from '@/features/longform/interrupted-render-notice';
 import { RealtimeEventSync } from '@/hooks/use-realtime-events';
 import { GenerateBudgetSync } from '@/hooks/use-generate-budget-sync';
 import { runRendererTask } from '@/lib/global-error-recovery';
@@ -28,7 +29,11 @@ import { ModelLicenceGate } from '@/features/settings/model-licence-acceptance';
 
 export function App() {
   const { t } = useTranslation();
-  useEffect(preloadPagesWhenIdle, []);
+  // Built apps only: on the dev server each page is dozens of module requests,
+  // which kept the UI crawler's traffic from ever going quiet after a reload.
+  useEffect(() => {
+    if (import.meta.env.PROD) preloadPagesWhenIdle();
+  }, []);
   useEffect(() => {
     const record = () => recordRouteBreadcrumb();
     record();
@@ -78,6 +83,18 @@ export function App() {
     });
   }, []);
   useEffect(() => {
+    // Main asks this question natively at quit time; hand it the current language.
+    void getBridge()
+      ?.app.setQuitGuardLabels?.({
+        title: t('app.name'),
+        message: t('backend.quit_running_message'),
+        detail: t('backend.quit_running_detail'),
+        quit: t('backend.quit_anyway'),
+        keep: t('backend.keep_working'),
+      })
+      .catch(() => {});
+  }, [t]);
+  useEffect(() => {
     const app = getBridge()?.app;
     if (!app?.onPersistenceFlush) return;
     return app.onPersistenceFlush(async () => {
@@ -95,6 +112,7 @@ export function App() {
         <WebAuthGate>
           <NativeDictationSync />
           <ModelInstallSync />
+          <InterruptedRenderNotice />
           <RealtimeEventSync />
           <GenerateBudgetSync />
           <AnalyticsRuntime />

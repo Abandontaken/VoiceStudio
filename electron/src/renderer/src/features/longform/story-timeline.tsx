@@ -13,194 +13,47 @@ import {
   AudioWaveformIcon,
   ChevronDownIcon,
   ChevronUpIcon,
+  FoldHorizontalIcon,
+  BetweenVerticalEndIcon,
+  BetweenVerticalStartIcon,
+  ScanLineIcon,
+  ScissorsIcon,
+  XIcon,
+  SkipBackIcon,
+  SkipForwardIcon,
   ZoomInIcon,
   ZoomOutIcon,
 } from 'lucide-react';
 import { WaveformPlayer } from '@/components/waveform-player';
-import { apiJson } from '@/lib/api/client';
 import type { MediaPlayerInstance } from '@/components/media-player';
 import { requestPlaybackSeek, usePlaybackValue } from '@/lib/audio/playback-clock';
-import { castColor, isNarrator } from './cast-color';
+import { castColor } from './cast-color';
 import { IconAction, InfoTip } from './story-chips';
 import { TimelineTracks } from './story-timeline-tracks';
+import { useSkimAudio, useSkimming } from './story-skim';
 import {
   formatLineTime,
+  type DropSlot,
   STORY_PLAYBACK,
-  storyTimeline,
-  type StoryTimeline as Timeline,
   linesChangedSinceRender,
   timingContext,
-  peakBuckets,
-  type RenderPeaks,
 } from './story-timeline-model';
-import { getLongformResultState, type Draft } from './longform-session';
-
-const ZOOM_LEVELS = [1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32] as const;
-const HEIGHT_KEY = 'voicestudio.stories.timelineHeight';
-const MIN_HEIGHT = 72;
-const MAX_HEIGHT = 480;
-const DEFAULT_HEIGHT = 176;
-
-/** The dock's saved track-area height, clamped to what fits. */
-export function readHeight() {
-  try {
-    const saved = Number(localStorage.getItem(HEIGHT_KEY));
-    if (Number.isFinite(saved) && saved > 0)
-      return Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, saved));
-  } catch {
-    // Storage unavailable: use the default.
-  }
-  return DEFAULT_HEIGHT;
-}
-
-/** The script laid out in time, shared by the gutter timecodes and the timeline dock. */
-export function useStoryTimeline(draft: Draft): Timeline {
-  const renderSeconds = usePlaybackValue(STORY_PLAYBACK, (clock) => clock.duration);
-  // A result recovered only by finding its file name can't vouch that the file
-  // holds that render's audio: it still plays, but clips keep their estimates.
-  const verified = !getLongformResultState('stories').availabilityOnly;
-  return useMemo(
-    () =>
-      storyTimeline(
-        draft.lines,
-        draft.globalSpeed,
-        draft.output && verified
-          ? {
-              chapters: draft.outputChapters,
-              duration: renderSeconds,
-              failed: draft.outputFailedChapters,
-              script: draft.outputScript,
-              voices: timingContext(draft),
-            }
-          : undefined,
-      ),
-    [
-      verified,
-      draft.lines,
-      draft.globalSpeed,
-      draft.output,
-      draft.outputChapters,
-      draft.outputFailedChapters,
-      draft.outputScript,
-      renderSeconds,
-      draft.cast,
-      draft.voice,
-      draft.language,
-    ],
-  );
-}
-
-const peaksCache = new Map<string, RenderPeaks>();
-/** Each render gets a new file name, so keep only the last few outlines. */
-export const PEAKS_CACHE_LIMIT = 4;
-function cachePeaks(key: string, peaks: RenderPeaks) {
-  peaksCache.delete(key);
-  peaksCache.set(key, peaks);
-  for (const old of peaksCache.keys()) {
-    if (peaksCache.size <= PEAKS_CACHE_LIMIT) break;
-    peaksCache.delete(old);
-  }
-}
-/** Test seam: how many outlines are held. */
-export const cachedPeakCount = () => peaksCache.size;
-
-/**
- * The render's loudness outline from the backend (decoded there at a low
- * rate, so a long render costs the browser nothing), or null while loading,
- * on failure, or with no render. Cached per render and detail level.
- */
-export function useRenderPeaks(output: string, seconds: number) {
-  const buckets = peakBuckets(seconds);
-  const key = output ? `${output}|${buckets}` : '';
-  const [loaded, setLoaded] = useState<{ key: string; peaks: RenderPeaks } | null>(null);
-  useEffect(() => {
-    if (!key || peaksCache.has(key)) return;
-    const controller = new AbortController();
-    apiJson<RenderPeaks>(`/audio-peaks/${encodeURIComponent(output)}?buckets=${buckets}`, {
-      signal: controller.signal,
-    })
-      .then((peaks) => {
-        if (!Array.isArray(peaks?.peaks) || !(peaks.duration > 0)) return;
-        cachePeaks(key, peaks);
-        setLoaded({ key, peaks });
-      })
-      // The waveform is decoration: without it the clips still work.
-      .catch(() => {});
-    return () => controller.abort();
-  }, [key, output, buckets]);
-  if (!key) return null;
-  return peaksCache.get(key) ?? (loaded?.key === key ? loaded.peaks : null);
-}
-
-export type TransportAction = 'toggle' | 'pause' | 'back' | 'forward' | 'start' | 'end';
-
-/**
- * The editing-suite key for a keydown, or null. Keys typed into a field, or
- * with a modifier held, stay with the field and the app.
- */
-export function transportAction(event: {
-  key: string;
-  target: EventTarget | null;
-  altKey: boolean;
-  ctrlKey: boolean;
-  metaKey: boolean;
-}): TransportAction | null {
-  if (event.altKey || event.ctrlKey || event.metaKey) return null;
-  const target = event.target as HTMLElement | null;
-  if (target?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]'))
-    return null;
-  // A focused button or link already acts on Space.
-  if (event.key === ' ' && target?.closest?.('button, a, [role="button"], [role="slider"]'))
-    return null;
-  switch (event.key.toLowerCase()) {
-    case ' ':
-      return 'toggle';
-    case 'k':
-      return 'pause';
-    case 'j':
-      return 'back';
-    case 'l':
-      return 'forward';
-    case 'home':
-      return 'start';
-    case 'end':
-      return 'end';
-    default:
-      return null;
-  }
-}
-
-/** Playback speeds L steps through while playing, as in editing suites. */
-const SHUTTLE_RATES = [1, 1.5, 2] as const;
-const JUMP_BACK_SECONDS = 5;
-
-/**
- * The track a line sits on. Lines with no (or a removed) speaker are read in
- * the default voice, which the script labels Narrator, so they share the
- * narrator's track when the cast has one.
- */
-export function trackOf(cast: Draft['cast'], character?: string) {
-  if (character && cast.some((member) => member.id === character)) return character;
-  return cast.find(isNarrator)?.id ?? '';
-}
-
-/**
- * Select a script line and bring it into view: the caret goes to its text, or,
- * while editing is locked (a render running) and the text can't take focus,
- * to the line itself, so the inspector still follows the selection.
- */
-export function focusStoryLine(id: string) {
-  const block = document.querySelector<HTMLElement>(`[data-line-id="${CSS.escape(id)}"]`);
-  if (!block) return;
-  block.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  const text = block.querySelector('textarea');
-  if (text && !text.disabled) {
-    text.focus({ preventScroll: true });
-    return;
-  }
-  if (!block.hasAttribute('tabindex')) block.tabIndex = -1;
-  block.focus({ preventScroll: true });
-}
+import type { Draft, Line } from './longform-session';
+import {
+  focusStoryLine,
+  HEIGHT_KEY,
+  MAX_HEIGHT,
+  MIN_HEIGHT,
+  readHeight,
+  readTimelineOpen,
+  saveTimelineOpen,
+  trackOf,
+  useRenderPeaks,
+  useStoryTimeline,
+  ZOOM_LEVELS,
+} from './story-timeline-data';
+import { JUMP_BACK_SECONDS, lineStep, SHUTTLE_RATES, transportAction } from './story-timeline-keys';
+import { useTimelineEdits } from './use-timeline-edits';
 
 /**
  * The editor's bottom dock, laid out like an editing suite: the render's play
@@ -214,8 +67,14 @@ export function StoryTimeline({
   src,
   actions,
   status,
+  onMoveLine,
+  onChangeLines,
 }: {
   draft: Draft;
+  /** Replace the script's lines (blade, marks); absent while editing is locked. */
+  onChangeLines?: (lines: Line[]) => void;
+  /** Move a line by dragging its clip; absent while editing is locked. */
+  onMoveLine?: (id: string, slot: DropSlot) => void;
   /** The last render's audio URL, when there is one. */
   src: string | null;
   /** Render actions (download, cue sheet) shown in the header. */
@@ -228,7 +87,12 @@ export function StoryTimeline({
   const changed = useMemo(
     () =>
       draft.output
-        ? linesChangedSinceRender(draft.lines, draft.globalSpeed, draft.outputScript, timingContext(draft)).size
+        ? linesChangedSinceRender(
+            draft.lines,
+            draft.globalSpeed,
+            draft.outputScript,
+            timingContext(draft),
+          ).size
         : 0,
     [
       draft.output,
@@ -242,7 +106,9 @@ export function StoryTimeline({
   );
   const time = usePlaybackValue(STORY_PLAYBACK, (clock) => clock.time);
   const renderSeconds = usePlaybackValue(STORY_PLAYBACK, (clock) => clock.duration);
-  const [open, setOpen] = useState(true);
+  // The dock stays as it was left (open or collapsed) across visits.
+  const [open, setOpen] = useState(readTimelineOpen);
+  useEffect(() => saveTimelineOpen(open), [open]);
   const [zoomIndex, setZoomIndex] = useState(0);
   const zoom = ZOOM_LEVELS[zoomIndex];
   const total = Math.max(timeline.total, 1);
@@ -269,12 +135,70 @@ export function StoryTimeline({
   // Editing-suite keys for the render: Space plays or pauses, J jumps back,
   // K pauses, L plays (again for faster), Home/End go to either end.
   const player = useRef<MediaPlayerInstance | null>(null);
+  const [skimming, toggleSkimming] = useSkimming();
+  const shown = open && timeline.clips.length > 0;
+  // Line steps need a render whose clips match its audio.
+  const canStep = Boolean(src) && timeline.measured && timeline.clips.length > 0;
+  const starts = useMemo(() => timeline.clips.map((clip) => clip.start), [timeline.clips]);
+  const edits = useTimelineEdits({
+    lines: draft.lines,
+    clips: timeline.clips,
+    src,
+    time,
+    canStep,
+    player,
+    onChangeLines,
+  });
+  const { range, marked } = edits;
+  const view = useRef({ shown, toggleSkimming, canStep, starts, lines: draft.lines.length });
+  // Reads refs only, so the key handler bound once still sees the latest clips.
+  const stepLine = (direction: -1 | 1) => {
+    const media = player.current;
+    if (!media || !view.current.canStep) return;
+    const next = lineStep(view.current.starts, media.currentTime, direction);
+    if (next !== null) requestPlaybackSeek(STORY_PLAYBACK, next);
+  };
   useEffect(() => {
-    if (!src) return;
+    view.current = { shown, toggleSkimming, canStep, starts, lines: draft.lines.length };
+  });
+  useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       // Another control (a tab list's Home/End) already used this key.
       if (event.defaultPrevented) return;
       const action = transportAction(event);
+      if (action === 'skim' || action === 'fit') {
+        if (!view.current.shown) return;
+        event.preventDefault();
+        if (action === 'skim') view.current.toggleSkimming();
+        else setZoomIndex(0);
+        return;
+      }
+      if (action === 'mark' || action === 'previousMark' || action === 'nextMark') {
+        if (!view.current.lines) return;
+        event.preventDefault();
+        if (action === 'mark') edits.markLine();
+        else edits.stepMark(action === 'previousMark' ? -1 : 1);
+        return;
+      }
+      if (action === 'blade' || action === 'setIn' || action === 'setOut') {
+        if (!view.current.shown || !view.current.canStep) return;
+        event.preventDefault();
+        if (action === 'blade') edits.blade();
+        else edits.setRangeAt(action === 'setIn' ? 'in' : 'out');
+        return;
+      }
+      if (action === 'clearRange') {
+        event.preventDefault();
+        edits.clearRange();
+        return;
+      }
+      if (action === 'previousLine' || action === 'nextLine') {
+        // Without a measured render the arrows keep scrolling the page.
+        if (!view.current.shown || !view.current.canStep) return;
+        event.preventDefault();
+        stepLine(action === 'previousLine' ? -1 : 1);
+        return;
+      }
       const media = player.current;
       if (!action || !media) return;
       event.preventDefault();
@@ -302,7 +226,7 @@ export function StoryTimeline({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [src]);
+  }, []);
 
   const peaks = useRenderPeaks(timeline.measured ? draft.output : '', timeline.total);
 
@@ -354,6 +278,13 @@ export function StoryTimeline({
   const seek = (seconds: number) => {
     if (canSeek) requestPlaybackSeek(STORY_PLAYBACK, Math.max(0, Math.min(seconds, total)));
   };
+  const skimAudio = useSkimAudio(canSeek ? src : null);
+  const onSkim = (seconds: number | null) => {
+    // While the render plays, the skimmer only shows where you point.
+    if (seconds === null || !player.current?.paused) skimAudio.stop();
+    else skimAudio.skim(seconds);
+  };
+
   const zoomBy = (delta: number) =>
     setZoomIndex((index) => Math.max(0, Math.min(ZOOM_LEVELS.length - 1, index + delta)));
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -371,7 +302,7 @@ export function StoryTimeline({
       data-slot="story-timeline"
       aria-label={t('stories.timeline')}
       onKeyDown={onKeyDown}
-      className="overflow-hidden rounded-xl border border-border/70 bg-card/95 shadow-lg backdrop-blur-lg"
+      className="overflow-hidden border-t border-border/70 bg-card"
     >
       <div className="flex h-9 items-center gap-1.5 border-b border-border/50 px-1.5">
         <IconAction
@@ -383,7 +314,7 @@ export function StoryTimeline({
         <span className="text-xs font-medium">{t('stories.timeline')}</span>
         <span
           data-slot="timeline-clock"
-          className="ms-1 font-mono text-[11px] tabular-nums text-muted-foreground"
+          className="ms-1 rounded bg-background/60 px-2 py-0.5 font-mono text-[13px] tabular-nums text-foreground"
         >
           {formatLineTime(src ? time : 0)} /{' '}
           {formatLineTime(
@@ -392,6 +323,7 @@ export function StoryTimeline({
         </span>
         {!timeline.measured && <InfoTip text={t('stories.timelineEstimate')} />}
         {src && <InfoTip text={t('stories.transportKeys')} />}
+        <InfoTip text={t('stories.editKeys')} />
         {changed > 0 && (
           <span
             data-slot="timeline-changed"
@@ -402,8 +334,59 @@ export function StoryTimeline({
           </span>
         )}
         <span className="flex-1" />
+        {src && (
+          <>
+            <IconAction
+              label={t('stories.setIn')}
+              icon={BetweenVerticalStartIcon}
+              variant={range.in !== null ? 'secondary' : 'ghost'}
+              disabled={!canStep}
+              onClick={() => edits.setRangeAt('in')}
+            />
+            <IconAction
+              label={t('stories.setOut')}
+              icon={BetweenVerticalEndIcon}
+              variant={range.out !== null ? 'secondary' : 'ghost'}
+              disabled={!canStep}
+              onClick={() => edits.setRangeAt('out')}
+            />
+            {(range.in !== null || range.out !== null) && (
+              <IconAction label={t('stories.clearRange')} icon={XIcon} onClick={edits.clearRange} />
+            )}
+            <IconAction
+              label={t('stories.blade')}
+              icon={ScissorsIcon}
+              disabled={!canStep || !onChangeLines}
+              onClick={edits.blade}
+            />
+            <IconAction
+              label={t('stories.previousLine')}
+              icon={SkipBackIcon}
+              disabled={!canStep}
+              onClick={() => stepLine(-1)}
+            />
+            <IconAction
+              label={t('stories.nextLine')}
+              icon={SkipForwardIcon}
+              disabled={!canStep}
+              onClick={() => stepLine(1)}
+            />
+          </>
+        )}
         {open && (
           <>
+            <IconAction
+              label={t(skimming ? 'stories.skimOff' : 'stories.skimOn')}
+              icon={ScanLineIcon}
+              variant={skimming ? 'secondary' : 'ghost'}
+              onClick={toggleSkimming}
+            />
+            <IconAction
+              label={t('stories.fitTimeline')}
+              icon={FoldHorizontalIcon}
+              disabled={zoomIndex === 0}
+              onClick={() => setZoomIndex(0)}
+            />
             <IconAction
               label={t('trimmer.zoom_out')}
               icon={ZoomOutIcon}
@@ -431,7 +414,7 @@ export function StoryTimeline({
           />
         </div>
       )}
-      {open && timeline.clips.length > 0 && (
+      {shown && (
         <>
           <div
             role="separator"
@@ -461,6 +444,11 @@ export function StoryTimeline({
             rowOf={rowOf}
             textOf={textOf}
             peaks={peaks}
+            skimming={skimming}
+            marked={marked}
+            range={range}
+            onSkim={onSkim}
+            onMove={onMoveLine}
             onSeek={seek}
             onClip={(clip) => {
               // Estimated positions don't match the audio, so only select the line.

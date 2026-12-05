@@ -5,6 +5,7 @@ import { apiPath } from '@/lib/api/client';
 import type { Draft } from './longform-session';
 import { IconAction } from './story-chips';
 import { StoryTimeline } from './story-timeline';
+import type { DropSlot } from './story-timeline-model';
 import { SyncedAudiobookPlayer } from './synced-audiobook-player';
 
 interface ResultActions {
@@ -25,11 +26,20 @@ export function StoriesResultDock({
   exporting,
   onSaveCues,
   onDownload,
-}: ResultActions) {
+  onMoveLine,
+  onChangeLines,
+}: ResultActions & {
+  /** Move a line by dragging its clip; absent while editing is locked. */
+  onMoveLine?: (id: string, slot: DropSlot) => void;
+  /** Replace the script's lines from the timeline (blade, marks); absent while locked. */
+  onChangeLines?: (lines: Draft['lines']) => void;
+}) {
   const { t } = useTranslation();
   return (
     <StoryTimeline
       draft={draft}
+      onMoveLine={onMoveLine}
+      onChangeLines={onChangeLines}
       src={draft.output ? audioSrc(draft.output) : null}
       status={
         draft.output && (
